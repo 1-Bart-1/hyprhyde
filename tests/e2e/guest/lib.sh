@@ -41,7 +41,8 @@ on() { [ "$(workspace_of "$1")" = "$2" ]; }
 bubble_count() { [ "$(bubbles)" = "$1" ]; }
 focused() { [ "$(active)" = "$1" ]; }
 changed() { [ "$(addresses)" != "$1" ]; }
-uses_gl() { grep -q libEGL "/proc/$1/maps"; }
+# GL and Vulkan drivers are the glvnd vendor and Vulkan ICD libraries, such as libEGL_nvidia.
+loads_gpu_driver() { grep -qE 'libEGL_|libGLX_|libvulkan_' "/proc/$1/maps"; }
 restarted() { [ "$(unit_pid)" != 0 ] && [ "$(unit_pid)" != "$1" ]; }
 glib_logged() {
     journalctl -b -o verbose --no-pager _SYSTEMD_USER_UNIT=hyprhyde.service | grep -q GLIB_DOMAIN=

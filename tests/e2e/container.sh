@@ -7,7 +7,7 @@ out=/repo/tests/e2e/out
 
 mkinitcpio -k "$(ls /usr/lib/modules)" -S autodetect -g /tmp/initramfs.img >/dev/null 2>&1
 mkdir /tmp/root
-tar -C / --one-file-system --exclude=./tmp -cf - . | tar -C /tmp/root -xf -
+tar -C / --one-file-system --exclude=./tmp --exclude=./.dockerenv -cf - . | tar -C /tmp/root -xf -
 mkdir -p /tmp/root/proc /tmp/root/sys /tmp/root/dev /tmp/root/run /tmp/root/tmp /tmp/root/e
 install -m644 tests/e2e/e2e.service /tmp/root/etc/systemd/system/e2e.service
 echo 0123456789abcdef0123456789abcdef > /tmp/root/etc/machine-id

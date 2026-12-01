@@ -3,7 +3,7 @@
 X=1242
 Y=762
 
-$H daemon > $R/daemon.log 2>&1 &
+GSK_DEBUG=renderer $H daemon > $R/daemon.log 2>&1 &
 daemon=$!
 pause 5
 check "nothing on screen without hidden windows" is "$(bubbles)" 0
@@ -16,7 +16,9 @@ $H hide
 wait_for 20 bubble_count 1
 check "hide parks the window in special:hyprhyde-1" is "$(workspace_of "$alpha")" special:hyprhyde-1
 check "one bubble after hiding" is "$(bubbles)" 1
-check "the daemon draws its bubbles without loading GL" not uses_gl $daemon
+check "the daemon draws with GTK's cairo renderer" \
+    grep -q "Using renderer 'GskCairoRenderer'" $R/daemon.log
+check "the daemon loads no GPU driver" not loads_gpu_driver $daemon
 shot 02-bubble
 pointer_to $X $Y
 pause 2
@@ -54,7 +56,7 @@ systemctl --user start hyprhyde.service
 wait_for 20 bubble_count 2
 check "the daemon started by its unit shows the bubbles left from before" is "$(bubbles)" 2
 daemon=$(unit_pid)
-check "a renderer named in GSK_RENDERER is the one used" uses_gl $daemon
+check "a renderer named in GSK_RENDERER is the one used" loads_gpu_driver $daemon
 check "the daemon's GLib messages reach the journal" glib_logged
 systemctl --user unset-environment GSK_RENDERER G_MESSAGES_DEBUG
 timeout 30 $H daemon > $R/daemon-second.log 2>&1
