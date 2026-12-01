@@ -100,11 +100,12 @@ struct Bubble {
     revealer: gtk::Revealer,
 }
 
-/// The bubbles on screen, keyed by window address.
+/// The bubbles on screen, keyed by window address, and unmapped bubble windows to reuse.
 struct Bubbles {
     app: gtk::Application,
     corner: Corner,
     shown: HashMap<String, Bubble>,
+    spare: Rc<RefCell<Vec<gtk::Window>>>,
 }
 
 impl Bubbles {
@@ -115,12 +116,12 @@ impl Bubbles {
                 window.address == bubble.hidden.address && window.monitor == bubble.hidden.monitor
             })
         });
-        stale.for_each(|(_, bubble)| dismiss(bubble));
+        stale.for_each(|(_, bubble)| dismiss(bubble, &self.spare));
         for (slot, window) in hidden.into_iter().enumerate() {
-            let bubble = self
-                .shown
-                .entry(window.address.clone())
-                .or_insert_with(|| open(&self.app, self.corner, &window));
+            let bubble = self.shown.entry(window.address.clone()).or_insert_with(|| {
+                let unused = self.spare.borrow_mut().pop();
+                open(unused.unwrap_or_else(|| bubble_window(&self.app, self.corner)), &window)
+            });
             bubble.revealer.set_tooltip_text(Some(&window.title));
             bubble.window.set_margin(self.corner.vertical, slot_margin(slot));
             bubble.hidden = window;
@@ -128,8 +129,8 @@ impl Bubbles {
     }
 }
 
-/// Open a bubble for `hidden` in `corner`, fading in.
-fn open(app: &gtk::Application, corner: Corner, hidden: &Hidden) -> Bubble {
+/// A new, unmapped layer-shell window for a bubble in `corner`.
+fn bubble_window(app: &gtk::Application, corner: Corner) -> gtk::Window {
     let window = gtk::Window::builder().application(app).css_classes(["hyprhyde"]).build();
     window.init_layer_shell();
     window.set_namespace(Some("hyprhyde"));
@@ -138,6 +139,11 @@ fn open(app: &gtk::Application, corner: Corner, hidden: &Hidden) -> Bubble {
     window.set_anchor(corner.vertical, true);
     window.set_anchor(corner.horizontal, true);
     window.set_margin(corner.horizontal, SCREEN_MARGIN);
+    window
+}
+
+/// Show a bubble for `hidden` in the unmapped `window`, fading in.
+fn open(window: gtk::Window, hidden: &Hidden) -> Bubble {
     window.set_monitor(monitor_named(&hidden.monitor).as_ref());
 
     let image = icon::image_for_class(&hidden.class);
@@ -160,12 +166,13 @@ fn open(app: &gtk::Application, corner: Corner, hidden: &Hidden) -> Bubble {
     Bubble { hidden: hidden.clone(), window, revealer }
 }
 
-/// Fade `bubble` out, then close its window.
-fn dismiss(bubble: Bubble) {
+/// Fade `bubble` out, then unmap its window and put it in `spare`.
+fn dismiss(bubble: Bubble, spare: &Rc<RefCell<Vec<gtk::Window>>>) {
     bubble.revealer.set_reveal_child(false);
-    let window = bubble.window;
+    let (window, spare) = (bubble.window, Rc::clone(spare));
     glib::timeout_add_local_once(Duration::from_millis(ANIMATION_MS.into()), move || {
-        window.destroy()
+        window.set_visible(false);
+        spare.borrow_mut().push(window);
     });
 }
 
@@ -209,8 +216,13 @@ async fn follow_events(bubbles: Rc<RefCell<Bubbles>>) -> Result<(), glib::Error>
     Err(glib::Error::new(gio::IOErrorEnum::Closed, "Hyprland closed the event socket"))
 }
 
-/// Run the daemon until Hyprland goes away; returns the process exit code.
+/// Run the daemon until Hyprland goes away, drawing with GTK's CPU renderer unless
+/// `GSK_RENDERER` names one; returns the process exit code.
 pub fn run(corner: Corner) -> glib::ExitCode {
+    if std::env::var_os("GSK_RENDERER").is_none() {
+        // SAFETY: GTK has not started yet, so this is the only thread.
+        unsafe { std::env::set_var("GSK_RENDERER", "cairo") };
+    }
     let app = gtk::Application::builder().application_id("io.github.hyprhyde").build();
     app.connect_startup(move |app| {
         let provider = gtk::CssProvider::new();
@@ -221,8 +233,12 @@ pub fn run(corner: Corner) -> glib::ExitCode {
             gtk::STYLE_PROVIDER_PRIORITY_APPLICATION,
         );
         let hold = app.hold();
-        let bubbles =
-            Rc::new(RefCell::new(Bubbles { app: app.clone(), corner, shown: HashMap::new() }));
+        let bubbles = Rc::new(RefCell::new(Bubbles {
+            app: app.clone(),
+            corner,
+            shown: HashMap::new(),
+            spare: Rc::default(),
+        }));
         let app = app.clone();
         glib::spawn_future_local(async move {
             if let Err(error) = follow_events(bubbles).await {

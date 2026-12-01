@@ -17,7 +17,7 @@ No bar and no tray: each hidden window becomes one round bubble showing its app 
 
 | Type    | Packages                                  |
 |---------|-------------------------------------------|
-| Runtime | `hyprland` (>= 0.56) `gtk4` `gtk4-layer-shell` |
+| Runtime | `hyprland` (>= 0.56) `gtk4` `gtk4-layer-shell` `systemd` (for the user unit) |
 | Build   | `cargo`                                   |
 
 ## Install
@@ -26,7 +26,7 @@ No bar and no tray: each hidden window becomes one round bubble showing its app 
 
 ```sh
 make build
-make install   # installs to ~/.local/bin/
+make install   # installs to ~/.local/bin/ and the systemd unit to ~/.config/systemd/user/
 ```
 
 ### Arch Linux
@@ -65,15 +65,20 @@ Keybind in your `hyprland.lua`:
 hl.bind("SUPER + H", hl.dsp.exec_cmd("hyprhyde hide"))
 ```
 
-Start the daemon on login:
+Start the daemon on login with its systemd user unit, which restarts it if it crashes and sends its errors to the journal (`journalctl --user -u hyprhyde`):
 
-```lua
-hl.exec_cmd("hyprhyde daemon")
+```sh
+systemctl --user daemon-reload
+systemctl --user enable --now hyprhyde.service
 ```
+
+The unit starts with `graphical-session.target`, which a session launched through uwsm reaches.
+
+The daemon draws its bubbles with GTK's CPU renderer, so it never wakes the GPU; set `GSK_RENDERER` in its environment to choose another.
 
 ## Testing
 
-`make test` runs the unit tests. `make e2e` runs hyprhyde against a real Hyprland in a QEMU guest built from an Arch container (needs Docker; uses KVM when `/dev/kvm` is writable). It hides, hovers and clicks through a virtual pointer, and leaves screenshots, logs and `results.txt` in `tests/e2e/out`.
+`make test` runs the unit tests. `make e2e` runs hyprhyde against a real Hyprland in a QEMU guest built from an Arch container (needs Docker; uses KVM when `/dev/kvm` is writable). It hides, hovers and clicks through a virtual pointer, aborts the daemon under its systemd unit to see it come back, and leaves screenshots, logs and `results.txt` in `tests/e2e/out`.
 
 ## License
 

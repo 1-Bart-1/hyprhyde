@@ -1,0 +1,12 @@
+[Unit]
+Description=hyprhyde end-to-end session
+Wants=dbus.service systemd-logind.service
+After=dbus.service systemd-logind.service
+SuccessAction=poweroff
+FailureAction=poweroff
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/mount /dev/vdb /e
+ExecStart=/usr/bin/mkdir -p /e/results
+ExecStart=/bin/sh -c 'sh /e/session.sh > /e/results/session.log 2>&1'

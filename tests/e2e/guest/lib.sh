@@ -1,5 +1,5 @@
 # Helpers for scenarios.sh: Hyprland queries, waiting, checks and screenshots.
-H=/e/hyprhyde
+H=/usr/bin/hyprhyde
 
 hc() { timeout 20 hyprctl "$@"; }
 dispatch() { echo "dispatch $1 -> $(hc dispatch "$1")"; }
@@ -33,12 +33,20 @@ bubbles_on() {
     hc -j layers | jq --arg m "$1" '[.[$m].levels[][] | select(.namespace == "hyprhyde")] | length'
 }
 addresses() { hc -j clients | jq -r '.[].address' | sort; }
+unit_pid() { systemctl --user show -P MainPID hyprhyde.service; }
 
+not() { ! "$@"; }
 is() { [ "$1" = "$2" ] || { echo "  expected '$2', got '$1'"; return 1; }; }
 on() { [ "$(workspace_of "$1")" = "$2" ]; }
 bubble_count() { [ "$(bubbles)" = "$1" ]; }
 focused() { [ "$(active)" = "$1" ]; }
 changed() { [ "$(addresses)" != "$1" ]; }
+# GL and Vulkan drivers are the glvnd vendor and Vulkan ICD libraries, such as libEGL_nvidia.
+loads_gpu_driver() { grep -qE 'libEGL_|libGLX_|libvulkan_' "/proc/$1/maps"; }
+restarted() { [ "$(unit_pid)" != 0 ] && [ "$(unit_pid)" != "$1" ]; }
+glib_logged() {
+    journalctl -b -o verbose --no-pager _SYSTEMD_USER_UNIT=hyprhyde.service | grep -q GLIB_DOMAIN=
+}
 
 # Open a foot window and print its address once Hyprland lists it.
 open_window() {
