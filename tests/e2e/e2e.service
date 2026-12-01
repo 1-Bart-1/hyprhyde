@@ -1,0 +1,10 @@
+[Unit]
+Description=hyprhyde end-to-end session
+SuccessAction=poweroff
+FailureAction=poweroff
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/mount /dev/vdb /e
+ExecStart=/usr/bin/mkdir -p /e/results
+ExecStart=/bin/sh -c 'sh /e/session.sh > /e/results/session.log 2>&1'

@@ -16,6 +16,7 @@ $H hide
 wait_for 20 bubble_count 1
 check "hide parks the window in special:hyprhyde-1" is "$(workspace_of "$alpha")" special:hyprhyde-1
 check "one bubble after hiding" is "$(bubbles)" 1
+check "the daemon draws its bubbles without loading GL" not uses_gl $daemon
 shot 02-bubble
 pointer_to $X $Y
 pause 2
@@ -44,17 +45,29 @@ dispatch "hl.dsp.focus({ workspace = 1 })"
 wait_for 10 bubble_count 2
 check "they come back with their workspace" is "$(bubbles)" 2
 
-# A restarted daemon picks up what was hidden before; a second one leaves the first running.
+# The daemon under its systemd unit picks up what was hidden before, keeps a renderer named in
+# its environment and logs to the journal; a second daemon leaves it running.
 kill $daemon
 wait $daemon
-$H daemon > $R/daemon-restarted.log 2>&1 &
-daemon=$!
+systemctl --user set-environment GSK_RENDERER=gl G_MESSAGES_DEBUG=all
+systemctl --user start hyprhyde.service
 wait_for 20 bubble_count 2
-check "a restarted daemon shows the bubbles left from before" is "$(bubbles)" 2
+check "the daemon started by its unit shows the bubbles left from before" is "$(bubbles)" 2
+daemon=$(unit_pid)
+check "a renderer named in GSK_RENDERER is the one used" uses_gl $daemon
+check "the daemon's GLib messages reach the journal" glib_logged
+systemctl --user unset-environment GSK_RENDERER G_MESSAGES_DEBUG
 timeout 30 $H daemon > $R/daemon-second.log 2>&1
 check "a second daemon exits at once" is "$?" 0
 check "the first daemon keeps running" kill -0 $daemon
 check "the bubbles stay after a second daemon" is "$(bubbles)" 2
+
+# A daemon that aborts comes back on its own.
+kill -ABRT $daemon
+wait_for 60 restarted $daemon
+wait_for 20 bubble_count 2
+check "the unit restarts a daemon killed by SIGABRT" restarted $daemon
+check "the restarted daemon shows the bubbles again" is "$(bubbles)" 2
 
 # Clicking the corner twice without moving restores both (focus warps the pointer by default).
 hc eval 'hl.config({ cursor = { no_warps = true } })'
