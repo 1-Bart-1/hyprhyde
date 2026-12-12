@@ -12,4 +12,4 @@ if [ -w /dev/kvm ]; then kvm="--device /dev/kvm"; fi
 docker run --rm $kvm -v "$repo:/repo" -v hyprhyde-e2e-cargo:/root/.cargo/registry hyprhyde-e2e \
     sh /repo/tests/e2e/container.sh
 cat "$here/out/results.txt"
-grep -q '^PASS' "$here/out/results.txt" && ! grep -q '^FAIL' "$here/out/results.txt"
+grep -q '^DONE' "$here/out/results.txt" && ! grep -q '^FAIL' "$here/out/results.txt"

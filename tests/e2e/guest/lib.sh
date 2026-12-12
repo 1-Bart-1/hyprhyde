@@ -22,7 +22,6 @@ wait_for() {
     done
     return 1
 }
-pause() { sleep "$1"; }
 
 shot() { timeout 60 grim ${2:+-o "$2"} "$R/$1.png"; }
 
@@ -32,6 +31,11 @@ bubbles() { hc -j layers | jq '[.. | objects | select(.namespace? == "hyprhyde")
 bubbles_on() {
     hc -j layers | jq --arg m "$1" '[.[$m].levels[][] | select(.namespace == "hyprhyde")] | length'
 }
+workspace_id_of() { hc -j clients | jq -r --arg a "$1" '.[] | select(.address == $a) | .workspace.id'; }
+bubble_size() {
+    hc -j layers | jq -r 'first(.. | objects | select(.namespace? == "hyprhyde") | "\(.w)x\(.h)")'
+}
+shown_on() { [ "$(bubbles_on "$1")" = 1 ]; }
 addresses() { hc -j clients | jq -r '.[].address' | sort; }
 unit_pid() { systemctl --user show -P MainPID hyprhyde.service; }
 
@@ -48,10 +52,10 @@ glib_logged() {
     journalctl -b -o verbose --no-pager _SYSTEMD_USER_UNIT=hyprhyde.service | grep -q GLIB_DOMAIN=
 }
 
-# Open a foot window and print its address once Hyprland lists it.
+# Open a foot window with the given foot options and print its address once Hyprland lists it.
 open_window() {
     before=$(addresses)
-    foot > /dev/null 2>&1 &
+    foot "$@" > /dev/null 2>&1 &
     wait_for 60 changed "$before"
     addresses | grep -vxF "$before" | head -1
 }

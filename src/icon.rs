@@ -22,7 +22,7 @@ fn application_dirs() -> Vec<PathBuf> {
         .collect()
 }
 
-/// Value of `key` in the `[Desktop Entry]` group of a desktop file's text.
+/// Non-empty value of `key` in the `[Desktop Entry]` group of a desktop file's text.
 fn desktop_entry_value<'a>(text: &'a str, key: &str) -> Option<&'a str> {
     let mut in_entry = false;
     for line in text.lines().map(str::trim) {
@@ -31,7 +31,7 @@ fn desktop_entry_value<'a>(text: &'a str, key: &str) -> Option<&'a str> {
         } else if in_entry {
             let value = line.strip_prefix(key).and_then(|rest| rest.trim_start().strip_prefix('='));
             if let Some(value) = value {
-                return Some(value.trim());
+                return Some(value.trim()).filter(|value| !value.is_empty());
             }
         }
     }
@@ -43,16 +43,21 @@ fn desktop_entry_value<'a>(text: &'a str, key: &str) -> Option<&'a str> {
 /// A file whose `StartupWMClass` matches the class wins; otherwise `<class>.desktop`, then its
 /// lowercase form.
 fn desktop_icon(class: &str, dirs: &[PathBuf]) -> Option<String> {
-    icon_by_wm_class(class, dirs)
-        .or_else(|| icon_by_file_name(class, dirs))
-        .filter(|icon| !icon.is_empty())
+    icon_by_wm_class(class, dirs).or_else(|| icon_by_file_name(class, dirs))
 }
 
-/// `Icon=` of the first desktop file in `dirs` whose `StartupWMClass` is `class`.
+/// The paths in `dir`, sorted by name; none when it cannot be read.
+fn sorted_paths(dir: &PathBuf) -> Vec<PathBuf> {
+    let entries = fs::read_dir(dir).into_iter().flatten().filter_map(Result::ok);
+    let mut paths: Vec<PathBuf> = entries.map(|entry| entry.path()).collect();
+    paths.sort();
+    paths
+}
+
+/// `Icon=` of the first desktop file in `dirs`, by name within each, whose `StartupWMClass` is
+/// `class`.
 fn icon_by_wm_class(class: &str, dirs: &[PathBuf]) -> Option<String> {
-    let files =
-        dirs.iter().filter_map(|dir| fs::read_dir(dir).ok()).flatten().filter_map(Result::ok);
-    files.map(|entry| entry.path()).find_map(|path| {
+    dirs.iter().flat_map(sorted_paths).find_map(|path| {
         if path.extension()? != "desktop" {
             return None;
         }
@@ -158,6 +163,34 @@ mod tests {
         let dirs = [apps.0.clone(), PathBuf::from("/nonexistent")];
         assert_eq!(desktop_icon("bare", &dirs), None);
         assert_eq!(desktop_icon("nothing", &dirs), None);
+    }
+
+    #[test]
+    fn a_window_without_a_class_takes_no_blank_startup_wm_class() {
+        let apps = TempApplications::new("blank", &[("app.desktop", &entry("wrong", Some("")))]);
+        assert_eq!(desktop_icon("", std::slice::from_ref(&apps.0)), None);
+    }
+
+    #[test]
+    fn a_class_match_without_an_icon_leaves_the_file_name_to_match() {
+        let apps = TempApplications::new(
+            "blank-icon",
+            &[("kitty.desktop", &entry("kitty", None)), ("a.desktop", &entry("", Some("kitty")))],
+        );
+        let dirs = [apps.0.clone()];
+        assert_eq!(desktop_icon("kitty", &dirs).as_deref(), Some("kitty"));
+    }
+
+    #[test]
+    fn the_first_name_wins_among_files_of_one_class() {
+        let files: Vec<(String, String)> = (0..20)
+            .rev()
+            .map(|i| (format!("{i:02}.desktop"), entry(&format!("icon-{i}"), Some("App"))))
+            .collect();
+        let files: Vec<(&str, &str)> =
+            files.iter().map(|(name, text)| (name.as_str(), text.as_str())).collect();
+        let apps = TempApplications::new("same-class", &files);
+        assert_eq!(desktop_icon("App", std::slice::from_ref(&apps.0)).as_deref(), Some("icon-0"));
     }
 
     #[test]

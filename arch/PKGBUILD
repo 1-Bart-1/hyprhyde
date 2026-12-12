@@ -6,7 +6,7 @@ pkgdesc='Collapse Hyprland windows into round bubbles in a screen corner'
 arch=('x86_64')
 url='https://github.com/1-Bart-1/hyprhyde'
 license=('MIT')
-depends=('gtk4' 'gtk4-layer-shell' 'hyprland')
+depends=('gtk4' 'gtk4-layer-shell' 'hyprland>=0.57')
 makedepends=('cargo' 'git')
 source=("git+$url.git")
 sha256sums=('SKIP')

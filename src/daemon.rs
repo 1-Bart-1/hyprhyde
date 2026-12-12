@@ -5,26 +5,36 @@ use crate::{icon, parking};
 use gtk::prelude::*;
 use gtk::{gdk, gio, glib};
 use gtk4_layer_shell::{Edge, KeyboardMode, Layer, LayerShell};
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
+use std::io;
 use std::rc::Rc;
 use std::str::FromStr;
 use std::time::Duration;
 
+/// Width and height of a bubble, border included [px].
 const BUBBLE_SIZE: i32 = 44;
+const BUBBLE_BORDER: i32 = 1;
 const BUBBLE_GAP: i32 = 8;
 const SCREEN_MARGIN: i32 = 16;
 const ANIMATION_MS: u32 = 180;
 
-const CSS: &str = "
-window.hyprhyde { background: none; }
-.bubble {
-    min-width: 44px; min-height: 44px; padding: 0; border-radius: 9999px;
+/// Style sheet of the bubbles.
+fn css() -> String {
+    let content_size = BUBBLE_SIZE - 2 * BUBBLE_BORDER;
+    format!(
+        "
+window.hyprhyde {{ background: none; }}
+.bubble {{
+    min-width: {content_size}px; min-height: {content_size}px; padding: 0; border-radius: 9999px;
     background: alpha(#1e1e2e, 0.85); background-image: none; box-shadow: none;
-    border: 1px solid #45475a; transition: background-color 150ms ease, border-color 150ms ease;
+    border: {BUBBLE_BORDER}px solid #45475a;
+    transition: background-color 150ms ease, border-color 150ms ease;
+}}
+.bubble:hover {{ background-color: alpha(#313244, 0.95); border-color: #89b4fa; }}
+"
+    )
 }
-.bubble:hover { background-color: alpha(#313244, 0.95); border-color: #89b4fa; }
-";
 
 /// Events after which the set of bubbles may have changed.
 const REFRESH_EVENTS: [&str; 8] = [
@@ -60,42 +70,24 @@ impl FromStr for Corner {
     }
 }
 
-impl Default for Corner {
-    fn default() -> Self {
-        Self { vertical: Edge::Bottom, horizontal: Edge::Right }
-    }
-}
-
-/// A hidden window as one bubble shows it.
-#[derive(Clone)]
-struct Hidden {
-    address: String,
-    class: String,
-    title: String,
-    workspace: String,
-    monitor: String,
-}
-
-/// The windows hidden from the focused monitor's active workspace, in the order Hyprland lists them.
-fn hidden_on(active: &ActiveWorkspace, clients: Vec<Client>) -> Vec<Hidden> {
+/// The `clients` hidden from the workspace at address `origin`, in their order.
+fn hidden_from(origin: &str, clients: Vec<Client>) -> Vec<Client> {
     clients
         .into_iter()
-        .filter(|client| {
-            parking::origin_workspace(&client.workspace.name) == Some(active.name.as_str())
-        })
-        .map(|client| Hidden {
-            address: client.address,
-            class: client.class,
-            title: client.title,
-            workspace: active.name.clone(),
-            monitor: active.monitor.clone(),
-        })
+        .filter(|client| parking::origin_workspace(&client.workspace.address) == Some(origin))
         .collect()
 }
 
-/// A bubble on screen and the window it stands for.
+/// The workspace whose hidden windows have bubbles, and the monitor showing them.
+#[derive(Clone, PartialEq)]
+struct Place {
+    workspace: String,
+    monitor: gdk::Monitor,
+}
+
+/// One hidden window's bubble on screen.
 struct Bubble {
-    hidden: Hidden,
+    place: Place,
     window: gtk::Window,
     revealer: gtk::Revealer,
 }
@@ -109,22 +101,20 @@ struct Bubbles {
 }
 
 impl Bubbles {
-    /// Make the bubbles on screen match `hidden`, stacked from the corner in its order.
-    fn show(&mut self, hidden: Vec<Hidden>) {
-        let stale = self.shown.extract_if(|_, bubble| {
-            !hidden.iter().any(|window| {
-                window.address == bubble.hidden.address && window.monitor == bubble.hidden.monitor
-            })
+    /// Make the bubbles on screen those of `hidden` at `place`, stacked in its order.
+    fn show(&mut self, place: &Place, hidden: &[Client]) {
+        let stale = self.shown.extract_if(|address, bubble| {
+            bubble.place != *place || !hidden.iter().any(|client| client.address == *address)
         });
         stale.for_each(|(_, bubble)| dismiss(bubble, &self.spare));
-        for (slot, window) in hidden.into_iter().enumerate() {
-            let bubble = self.shown.entry(window.address.clone()).or_insert_with(|| {
+        for (slot, client) in hidden.iter().enumerate() {
+            let bubble = self.shown.entry(client.address.clone()).or_insert_with(|| {
                 let unused = self.spare.borrow_mut().pop();
-                open(unused.unwrap_or_else(|| bubble_window(&self.app, self.corner)), &window)
+                let window = unused.unwrap_or_else(|| bubble_window(&self.app, self.corner));
+                open(window, place, client)
             });
-            bubble.revealer.set_tooltip_text(Some(&window.title));
+            bubble.revealer.set_tooltip_text(Some(&client.title));
             bubble.window.set_margin(self.corner.vertical, slot_margin(slot));
-            bubble.hidden = window;
         }
     }
 }
@@ -142,14 +132,14 @@ fn bubble_window(app: &gtk::Application, corner: Corner) -> gtk::Window {
     window
 }
 
-/// Show a bubble for `hidden` in the unmapped `window`, fading in.
-fn open(window: gtk::Window, hidden: &Hidden) -> Bubble {
-    window.set_monitor(monitor_named(&hidden.monitor).as_ref());
+/// Show a bubble for the hidden `client` at `place` in the unmapped `window`, fading in.
+fn open(window: gtk::Window, place: &Place, client: &Client) -> Bubble {
+    window.set_monitor(Some(&place.monitor));
 
-    let image = icon::image_for_class(&hidden.class);
+    let image = icon::image_for_class(&client.class);
     image.set_pixel_size(BUBBLE_SIZE / 2);
     let button = gtk::Button::builder().child(&image).css_classes(["bubble"]).build();
-    let (address, workspace) = (hidden.address.clone(), hidden.workspace.clone());
+    let (address, workspace) = (client.address.clone(), place.workspace.clone());
     button.connect_clicked(move |_| {
         if let Err(error) = parking::restore(&address, &workspace) {
             eprintln!("hyprhyde: restoring {address}: {error}");
@@ -163,11 +153,12 @@ fn open(window: gtk::Window, hidden: &Hidden) -> Bubble {
     window.set_child(Some(&revealer));
     window.present();
     revealer.set_reveal_child(true);
-    Bubble { hidden: hidden.clone(), window, revealer }
+    Bubble { place: place.clone(), window, revealer }
 }
 
-/// Fade `bubble` out, then unmap its window and put it in `spare`.
+/// Fade `bubble` out, deaf to clicks, then unmap its window and put it in `spare`.
 fn dismiss(bubble: Bubble, spare: &Rc<RefCell<Vec<gtk::Window>>>) {
+    bubble.revealer.set_can_target(false);
     bubble.revealer.set_reveal_child(false);
     let (window, spare) = (bubble.window, Rc::clone(spare));
     glib::timeout_add_local_once(Duration::from_millis(ANIMATION_MS.into()), move || {
@@ -190,17 +181,44 @@ fn monitor_named(name: &str) -> Option<gdk::Monitor> {
         .find(|monitor| monitor.connector().as_deref() == Some(name))
 }
 
-/// Query Hyprland and update the bubbles.
+/// Query Hyprland and update the bubbles, reporting a failed query on stderr.
 fn refresh(bubbles: &RefCell<Bubbles>) {
-    let hidden = hyprland::query::<ActiveWorkspace>("j/activeworkspace")
-        .and_then(|active| Ok(hidden_on(&active, hyprland::query("j/clients")?)));
-    match hidden {
-        Ok(hidden) => bubbles.borrow_mut().show(hidden),
-        Err(error) => eprintln!("hyprhyde: {error}"),
+    if let Err(error) = try_refresh(bubbles) {
+        eprintln!("hyprhyde: {error}");
     }
 }
 
-/// Follow Hyprland's event socket, refreshing after each event that can move a bubble.
+/// Show the bubbles of the focused monitor's active workspace, once GDK knows that monitor.
+fn try_refresh(bubbles: &RefCell<Bubbles>) -> io::Result<()> {
+    let active: ActiveWorkspace = hyprland::query("j/activeworkspace")?;
+    let Some(monitor) = monitor_named(&active.monitor) else {
+        return Ok(());
+    };
+    let hidden = hidden_from(&active.address, hyprland::query("j/clients")?);
+    let place = Place { workspace: active.address, monitor };
+    bubbles.borrow_mut().show(&place, &hidden);
+    Ok(())
+}
+
+/// Refresh whenever GDK learns which connector a monitor joining `monitors` is on.
+fn follow_monitors(monitors: &gio::ListModel, bubbles: &Rc<RefCell<Bubbles>>) {
+    let bubbles = Rc::clone(bubbles);
+    monitors.connect_items_changed(move |monitors, position, _, added| {
+        for index in position..position + added {
+            let Some(monitor) = monitors.item(index).and_downcast::<gdk::Monitor>() else {
+                continue;
+            };
+            let bubbles = Rc::clone(&bubbles);
+            monitor.connect_connector_notify(move |_| {
+                // GDK can emit this inside a roundtrip made while the bubbles are borrowed.
+                let bubbles = Rc::clone(&bubbles);
+                glib::idle_add_local_once(move || refresh(&bubbles));
+            });
+        }
+    });
+}
+
+/// Refresh after each Hyprland event that can move a bubble, until Hyprland closes the socket.
 async fn follow_events(bubbles: Rc<RefCell<Bubbles>>) -> Result<(), glib::Error> {
     let path = hyprland::event_socket()
         .map_err(|error| glib::Error::new(gio::IOErrorEnum::NotFound, &error.to_string()))?;
@@ -208,27 +226,31 @@ async fn follow_events(bubbles: Rc<RefCell<Bubbles>>) -> Result<(), glib::Error>
         gio::SocketClient::new().connect_future(&gio::UnixSocketAddress::new(&path)).await?;
     let lines = gio::DataInputStream::new(&connection.input_stream());
     refresh(&bubbles);
-    while let Some(line) = lines.read_line_utf8_future(glib::Priority::DEFAULT).await? {
+    while let Some(line) = lines.read_line_future(glib::Priority::DEFAULT).await? {
         if hyprland::event_name(&line).is_some_and(|name| REFRESH_EVENTS.contains(&name)) {
             refresh(&bubbles);
         }
     }
-    Err(glib::Error::new(gio::IOErrorEnum::Closed, "Hyprland closed the event socket"))
+    Ok(())
 }
 
 /// Run the daemon until Hyprland goes away, drawing with GTK's CPU renderer unless
-/// `GSK_RENDERER` names one; returns the process exit code.
+/// `GSK_RENDERER` names one; returns the process exit code, a failure when Hyprland's events
+/// could not be followed.
 pub fn run(corner: Corner) -> glib::ExitCode {
     if std::env::var_os("GSK_RENDERER").is_none() {
         // SAFETY: GTK has not started yet, so this is the only thread.
         unsafe { std::env::set_var("GSK_RENDERER", "cairo") };
     }
     let app = gtk::Application::builder().application_id("io.github.hyprhyde").build();
+    let exit_code = Rc::new(Cell::new(glib::ExitCode::SUCCESS));
+    let startup_exit_code = Rc::clone(&exit_code);
     app.connect_startup(move |app| {
+        let display = gdk::Display::default().expect("a display");
         let provider = gtk::CssProvider::new();
-        provider.load_from_string(CSS);
+        provider.load_from_string(&css());
         gtk::style_context_add_provider_for_display(
-            &gdk::Display::default().expect("a display"),
+            &display,
             &provider,
             gtk::STYLE_PROVIDER_PRIORITY_APPLICATION,
         );
@@ -239,17 +261,22 @@ pub fn run(corner: Corner) -> glib::ExitCode {
             shown: HashMap::new(),
             spare: Rc::default(),
         }));
-        let app = app.clone();
+        follow_monitors(&display.monitors(), &bubbles);
+        let (app, exit_code) = (app.clone(), Rc::clone(&startup_exit_code));
         glib::spawn_future_local(async move {
             if let Err(error) = follow_events(bubbles).await {
                 eprintln!("hyprhyde: {error}");
+                exit_code.set(glib::ExitCode::FAILURE);
             }
             drop(hold);
             app.quit();
         });
     });
     app.connect_activate(|_| {});
-    app.run_with_args::<&str>(&[])
+    match app.run_with_args::<&str>(&[]) {
+        glib::ExitCode::SUCCESS => exit_code.get(),
+        failure => failure,
+    }
 }
 
 #[cfg(test)]
@@ -262,13 +289,12 @@ mod tests {
             address: address.into(),
             class: "kitty".into(),
             title: format!("title of {address}"),
-            workspace: WorkspaceRef { name: workspace.into() },
+            workspace: WorkspaceRef { address: workspace.into() },
         }
     }
 
     #[test]
     fn only_windows_hidden_from_the_active_workspace_get_bubbles() {
-        let active = ActiveWorkspace { name: "4".into(), monitor: "DP-1".into() };
         let clients = vec![
             client("0x1", "special:hyprhyde-4"),
             client("0x2", "special:hyprhyde-5"),
@@ -276,15 +302,17 @@ mod tests {
             client("0x4", "special:scratchpad"),
             client("0x5", "special:hyprhyde-4"),
         ];
-        let hidden = hidden_on(&active, clients);
-        let addresses: Vec<&str> = hidden.iter().map(|window| window.address.as_str()).collect();
+        let hidden = hidden_from("4", clients);
+        let addresses: Vec<&str> = hidden.iter().map(|client| client.address.as_str()).collect();
         assert_eq!(addresses, ["0x1", "0x5"]);
-        assert!(hidden.iter().all(|window| window.workspace == "4" && window.monitor == "DP-1"));
     }
 
     #[test]
     fn corners_parse_from_their_names() {
-        assert_eq!("bottom-right".parse(), Ok(Corner::default()));
+        assert_eq!(
+            "bottom-right".parse(),
+            Ok(Corner { vertical: Edge::Bottom, horizontal: Edge::Right })
+        );
         assert_eq!("top-left".parse(), Ok(Corner { vertical: Edge::Top, horizontal: Edge::Left }));
         for bad in ["", "bottom", "left-top", "bottom-middle"] {
             assert!(bad.parse::<Corner>().is_err(), "{bad}");
