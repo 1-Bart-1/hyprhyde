@@ -6,6 +6,17 @@ Y=762
 HYPRLAND_INSTANCE_SIGNATURE=none timeout 30 $H daemon > $R/daemon-no-hyprland.log 2>&1
 check "a daemon that finds no Hyprland exits with a failure" is "$?" 1
 
+# Under its unit, a daemon that fails at once is retried past systemd's default limit of 5 starts.
+override=$XDG_RUNTIME_DIR/systemd/user/hyprhyde.service.d
+mkdir -p "$override"
+printf '[Service]\nExecStart=\nExecStart=/usr/bin/false\n' > "$override/fail.conf"
+systemctl --user daemon-reload
+systemctl --user start hyprhyde.service
+check "the unit keeps retrying a daemon that fails at once" wait_for 60 restarted_times 8
+systemctl --user stop hyprhyde.service
+rm -r "$override"
+systemctl --user daemon-reload
+
 GSK_DEBUG=renderer $H daemon > $R/daemon.log 2>&1 &
 daemon=$!
 sleep 5
@@ -113,16 +124,19 @@ wait_for 10 on "$bracketed" "[dev]"
 check "a click restores it to workspace [dev]" is "$(workspace_of "$bracketed")" "[dev]"
 
 # A workspace keeps its windows and bubbles when its display name changes.
-dispatch "hl.dsp.focus({ workspace = 5 })"
-renamed=$(open_window)
-dispatch "hl.dsp.workspace.rename({ workspace = 5, name = 'web' })"
-$H hide
-wait_for 10 bubble_count 1
-pointer_to $X $Y
-click
-wait_for 10 focused "$renamed"
-check "a window hidden from a renamed workspace comes back to it" \
-    is "$(workspace_id_of "$renamed")" 5
+for origin in 5 name:notes; do
+    dispatch "hl.dsp.focus({ workspace = '$origin' })"
+    renamed=$(open_window)
+    address=${origin#name:}
+    dispatch "hl.dsp.workspace.rename({ workspace = '$origin', name = 'web-$address' })"
+    $H hide
+    wait_for 10 bubble_count 1
+    pointer_to $X $Y
+    click
+    wait_for 10 focused "$renamed"
+    check "a window hidden from workspace $address, renamed, comes back to it" \
+        is "$(active) $(active_workspace)" "$renamed $address web-$address"
+done
 dispatch "hl.dsp.focus({ workspace = 8 })"
 open_window > /dev/null
 $H hide

@@ -117,6 +117,11 @@ impl Bubbles {
             bubble.window.set_margin(self.corner.vertical, slot_margin(slot));
         }
     }
+
+    /// Take every bubble off the screen.
+    fn clear(&mut self) {
+        self.shown.drain().for_each(|(_, bubble)| dismiss(bubble, &self.spare));
+    }
 }
 
 /// A new, unmapped layer-shell window for a bubble in `corner`.
@@ -188,10 +193,12 @@ fn refresh(bubbles: &RefCell<Bubbles>) {
     }
 }
 
-/// Show the bubbles of the focused monitor's active workspace, once GDK knows that monitor.
+/// Show the bubbles of the focused monitor's active workspace, or none while GDK does not know
+/// that monitor.
 fn try_refresh(bubbles: &RefCell<Bubbles>) -> io::Result<()> {
     let active: ActiveWorkspace = hyprland::query("j/activeworkspace")?;
     let Some(monitor) = monitor_named(&active.monitor) else {
+        bubbles.borrow_mut().clear();
         return Ok(());
     };
     let hidden = hidden_from(&active.address, hyprland::query("j/clients")?);
