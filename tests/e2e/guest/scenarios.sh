@@ -3,9 +3,23 @@
 X=1242
 Y=762
 
+HYPRLAND_INSTANCE_SIGNATURE=none timeout 30 $H daemon > $R/daemon-no-hyprland.log 2>&1
+check "a daemon that finds no Hyprland exits with a failure" is "$?" 1
+
+# Under its unit, a daemon that fails at once is retried past systemd's default limit of 5 starts.
+override=$XDG_RUNTIME_DIR/systemd/user/hyprhyde.service.d
+mkdir -p "$override"
+printf '[Service]\nExecStart=\nExecStart=/usr/bin/false\n' > "$override/fail.conf"
+systemctl --user daemon-reload
+systemctl --user start hyprhyde.service
+check "the unit keeps retrying a daemon that fails at once" wait_for 60 restarted_times 8
+systemctl --user stop hyprhyde.service
+rm -r "$override"
+systemctl --user daemon-reload
+
 GSK_DEBUG=renderer $H daemon > $R/daemon.log 2>&1 &
 daemon=$!
-pause 5
+sleep 5
 check "nothing on screen without hidden windows" is "$(bubbles)" 0
 
 # Hide, hover and click on a numbered workspace.
@@ -16,12 +30,13 @@ $H hide
 wait_for 20 bubble_count 1
 check "hide parks the window in special:hyprhyde-1" is "$(workspace_of "$alpha")" special:hyprhyde-1
 check "one bubble after hiding" is "$(bubbles)" 1
+check "the bubble is 44 px across" is "$(bubble_size)" 44x44
 check "the daemon draws with GTK's cairo renderer" \
     grep -q "Using renderer 'GskCairoRenderer'" $R/daemon.log
 check "the daemon loads no GPU driver" not loads_gpu_driver $daemon
 shot 02-bubble
 pointer_to $X $Y
-pause 2
+sleep 2
 shot 03-hover
 click
 wait_for 20 on "$alpha" 1
@@ -35,7 +50,7 @@ shot 04-restored
 beta=$(open_window)
 gamma=$(open_window)
 $H hide
-pause 3
+sleep 3
 $H hide
 wait_for 10 bubble_count 2
 check "two hidden windows stack two bubbles" is "$(bubbles)" 2
@@ -96,11 +111,58 @@ wait_for 10 on "$named" foo
 check "a click restores it to workspace foo" is "$(workspace_of "$named")" foo
 check "and focuses it" is "$(active)" "$named"
 
+# A workspace name that ends in a bracket.
+dispatch "hl.dsp.focus({ workspace = 'name:[dev]' })"
+bracketed=$(open_window)
+$H hide
+wait_for 10 bubble_count 1
+check "a window hides from workspace [dev]" \
+    is "$(workspace_of "$bracketed")" "special:hyprhyde-[dev]"
+pointer_to $X $Y
+click
+wait_for 10 on "$bracketed" "[dev]"
+check "a click restores it to workspace [dev]" is "$(workspace_of "$bracketed")" "[dev]"
+
+# A workspace keeps its windows and bubbles when its display name changes.
+for origin in 5 name:notes; do
+    dispatch "hl.dsp.focus({ workspace = '$origin' })"
+    renamed=$(open_window)
+    address=${origin#name:}
+    dispatch "hl.dsp.workspace.rename({ workspace = '$origin', name = 'web-$address' })"
+    $H hide
+    wait_for 10 bubble_count 1
+    pointer_to $X $Y
+    click
+    wait_for 10 focused "$renamed"
+    check "a window hidden from workspace $address, renamed, comes back to it" \
+        is "$(active) $(active_workspace)" "$renamed $address web-$address"
+done
+dispatch "hl.dsp.focus({ workspace = 8 })"
+open_window > /dev/null
+$H hide
+wait_for 10 bubble_count 1
+dispatch "hl.dsp.workspace.rename({ workspace = 8, name = 'mail' })"
+open_window > /dev/null
+sleep 3
+check "renaming a workspace keeps its bubbles" is "$(bubbles)" 1
+
+# Hyprland cuts event data at 1024 bytes. With these names the cut of an openwindow event falls
+# inside a two-byte character for one of the two titles.
+dispatch "hl.dsp.focus({ workspace = 7 })"
+daemon=$(unit_pid)
+long=$(printf 'é%.0s' $(seq 600))
+open_window --app-id="$long" --title="$long" > /dev/null
+open_window --app-id="$long" --title="a$long" > /dev/null
+$H hide
+wait_for 10 bubble_count 1
+check "an event cut inside a character leaves the daemon running" \
+    is "$(unit_pid) $(bubbles)" "$daemon 1"
+
 # Fullscreen windows.
 dispatch "hl.dsp.focus({ workspace = 3 })"
 full=$(open_window)
 dispatch "hl.dsp.window.fullscreen()"
-pause 3
+sleep 3
 $H hide
 wait_for 10 bubble_count 1
 check "a fullscreen window hides" is "$(workspace_of "$full")" special:hyprhyde-3
@@ -118,14 +180,14 @@ $H hide
 wait_for 10 bubble_count 1
 dispatch "hl.dsp.focus({ window = [[address:$full]] })"
 [ "$(hc -j activewindow | jq .fullscreen)" = 2 ] || dispatch "hl.dsp.window.fullscreen()"
-pause 3
+sleep 3
 shot 09-bubble-under-fullscreen
 pointer_to $X $Y
 click
-pause 3
+sleep 3
 check "a fullscreen window covers the bubble" is "$(workspace_of "$other")" special:hyprhyde-3
 dispatch "hl.dsp.window.fullscreen()"
-pause 3
+sleep 3
 pointer_to $X $Y
 click
 wait_for 10 on "$other" 3
@@ -133,10 +195,10 @@ check "the bubble restores once nothing covers it" is "$(workspace_of "$other")"
 
 # Two outputs: bubbles follow the focused one.
 hc output create headless
-pause 5
+sleep 5
 second=$(hc -j monitors | jq -r '.[] | select(.name != "Virtual-1") | .name')
 dispatch "hl.dsp.focus({ monitor = '$second' })"
-pause 3
+sleep 3
 open_window > /dev/null
 $H hide
 wait_for 10 bubble_count 1
@@ -145,3 +207,14 @@ shot 10-second-output "$second"
 dispatch "hl.dsp.focus({ monitor = 'Virtual-1' })"
 wait_for 10 bubble_count 0
 check "and leaves it when focus moves to the first" is "$(bubbles_on "$second")" 0
+
+# The second output goes and comes back at once.
+dispatch "hl.dsp.focus({ monitor = '$second' })"
+wait_for 10 bubble_count 1
+replugged=$(hc -j activeworkspace | jq -r .address)
+hc --batch "output remove $second ; output create headless $second ; \
+    dispatch hl.dsp.focus({ monitor = '$second' }) ; \
+    dispatch hl.dsp.focus({ workspace = $replugged })"
+wait_for 60 shown_on "$second"
+check "the bubble is back on an output that was replugged" is "$(bubbles_on "$second")" 1
+echo DONE >> $R/results.txt

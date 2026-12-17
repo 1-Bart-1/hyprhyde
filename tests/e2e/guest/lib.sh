@@ -22,16 +22,20 @@ wait_for() {
     done
     return 1
 }
-pause() { sleep "$1"; }
 
 shot() { timeout 60 grim ${2:+-o "$2"} "$R/$1.png"; }
 
 workspace_of() { hc -j clients | jq -r --arg a "$1" '.[] | select(.address == $a) | .workspace.name'; }
+active_workspace() { hc -j activeworkspace | jq -r '"\(.address) \(.name)"'; }
 active() { hc -j activewindow | jq -r '.address // empty'; }
 bubbles() { hc -j layers | jq '[.. | objects | select(.namespace? == "hyprhyde")] | length'; }
 bubbles_on() {
     hc -j layers | jq --arg m "$1" '[.[$m].levels[][] | select(.namespace == "hyprhyde")] | length'
 }
+bubble_size() {
+    hc -j layers | jq -r 'first(.. | objects | select(.namespace? == "hyprhyde") | "\(.w)x\(.h)")'
+}
+shown_on() { [ "$(bubbles_on "$1")" = 1 ]; }
 addresses() { hc -j clients | jq -r '.[].address' | sort; }
 unit_pid() { systemctl --user show -P MainPID hyprhyde.service; }
 
@@ -43,15 +47,16 @@ focused() { [ "$(active)" = "$1" ]; }
 changed() { [ "$(addresses)" != "$1" ]; }
 # GL and Vulkan drivers are the glvnd vendor and Vulkan ICD libraries, such as libEGL_nvidia.
 loads_gpu_driver() { grep -qE 'libEGL_|libGLX_|libvulkan_' "/proc/$1/maps"; }
+restarted_times() { [ "$(systemctl --user show -P NRestarts hyprhyde.service)" -ge "$1" ]; }
 restarted() { [ "$(unit_pid)" != 0 ] && [ "$(unit_pid)" != "$1" ]; }
 glib_logged() {
     journalctl -b -o verbose --no-pager _SYSTEMD_USER_UNIT=hyprhyde.service | grep -q GLIB_DOMAIN=
 }
 
-# Open a foot window and print its address once Hyprland lists it.
+# Open a foot window with the given foot options and print its address once Hyprland lists it.
 open_window() {
     before=$(addresses)
-    foot > /dev/null 2>&1 &
+    foot "$@" > /dev/null 2>&1 &
     wait_for 60 changed "$before"
     addresses | grep -vxF "$before" | head -1
 }

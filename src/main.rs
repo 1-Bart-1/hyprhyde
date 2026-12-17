@@ -25,11 +25,8 @@ fn main() -> ExitCode {
             Ok(()) => ExitCode::SUCCESS,
             Err(error) => fail(&error.to_string()),
         },
-        ["daemon"] => run_daemon(daemon::Corner::default()),
-        ["daemon", "--corner", corner] => match corner.parse() {
-            Ok(corner) => run_daemon(corner),
-            Err(error) => fail(&error),
-        },
+        ["daemon"] => run_daemon("bottom-right"),
+        ["daemon", "--corner", corner] => run_daemon(corner),
         ["help" | "--help" | "-h"] => {
             println!("{USAGE}");
             ExitCode::SUCCESS
@@ -42,8 +39,12 @@ fn main() -> ExitCode {
     }
 }
 
-fn run_daemon(corner: daemon::Corner) -> ExitCode {
-    ExitCode::from(daemon::run(corner).get())
+/// Run the daemon with its bubbles in the corner named `corner`.
+fn run_daemon(corner: &str) -> ExitCode {
+    match corner.parse() {
+        Ok(corner) => ExitCode::from(daemon::run(corner).get()),
+        Err(error) => fail(&error),
+    }
 }
 
 fn fail(message: &str) -> ExitCode {

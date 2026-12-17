@@ -11,13 +11,13 @@ No bar and no tray: each hidden window becomes one round bubble showing its app 
 - Bubbles belong to the workspace the window was hidden from: switch workspace and you see that workspace's bubbles instead. With no bubbles nothing is on screen and nothing takes clicks.
 - On several monitors the bubbles show on the focused monitor, for its active workspace.
 - The window title is the bubble's tooltip; bubbles fade in and out and light up on hover (Catppuccin Mocha colours).
-- No state file: a hidden window waits in the special workspace `special:hyprhyde-<workspace name>`, so a restarted daemon shows the bubbles left from before.
+- No state file: a hidden window waits in the special workspace `special:hyprhyde-<workspace>`, named after its workspace's number, or the name a named workspace was created under, so a restarted daemon shows the bubbles left from before.
 
 ## Dependencies
 
 | Type    | Packages                                  |
 |---------|-------------------------------------------|
-| Runtime | `hyprland` (>= 0.56) `gtk4` `gtk4-layer-shell` `systemd` (for the user unit) |
+| Runtime | `hyprland` (>= 0.57) `gtk4` `gtk4-layer-shell` `systemd` (for the user unit) |
 | Build   | `cargo`                                   |
 
 ## Install
@@ -57,7 +57,7 @@ Hiding does nothing when no window is focused or when the focused window is on a
 
 ## Hyprland integration
 
-hyprhyde talks to Hyprland over its UNIX sockets: `.socket.sock` for queries and dispatches, `.socket2.sock` for events. Hyprland 0.56 replaced the string dispatch API with a Lua one, so hyprhyde requires 0.56 or newer.
+hyprhyde talks to Hyprland over its UNIX sockets: `.socket.sock` for queries and dispatches, `.socket2.sock` for events. It needs Hyprland 0.57 or newer, which reports the address a workspace keeps when it is renamed.
 
 Keybind in your `hyprland.lua`:
 
